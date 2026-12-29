@@ -20,9 +20,8 @@ if [ -n "$REF" ]; then
     echo "==> Checking out $REF"
     git checkout "$REF"
 else
-    BRANCH=$(git rev-parse --abbrev-ref HEAD)
-    echo "==> Pulling latest on $BRANCH"
-    git pull --ff-only origin "$BRANCH"
+    echo "==> Pulling latest on $(git rev-parse --abbrev-ref HEAD)"
+    git pull --ff-only
 fi
 
 VERSION=$(git describe --tags --always --dirty)
