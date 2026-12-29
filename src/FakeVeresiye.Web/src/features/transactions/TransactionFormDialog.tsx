@@ -1,9 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { Modal } from "../../components/Modal";
 import { api } from "../../api/client";
 import { TransactionTypeValue, type TransactionResponse } from "../../api/types";
 import { useT } from "../../i18n";
-import { toDateInput, todayInput } from "../../format";
+import { parseAmountInput, toAmountInput, toDateInput, todayInput } from "../../format";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 
 type Mode =
   | { kind: "debt"; customerId: number }
@@ -20,7 +22,7 @@ export function TransactionFormDialog({ mode, onClose, onSaved }: TransactionFor
   const t = useT();
 
   const editing = mode.kind === "edit";
-  const [amount, setAmount] = useState(editing ? String(mode.transaction.amount) : "");
+  const [amount, setAmount] = useState(editing ? toAmountInput(mode.transaction.amount) : "");
   const [date, setDate] = useState(
     editing ? toDateInput(mode.transaction.transactionDate) : todayInput(),
   );
@@ -29,6 +31,51 @@ export function TransactionFormDialog({ mode, onClose, onSaved }: TransactionFor
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [descriptionOpen, setDescriptionOpen] = useState(false);
+  const [descriptionSuggestions, setDescriptionSuggestions] = useState<string[]>([]);
+  const debouncedDescription = useDebouncedValue(description.trim(), 250);
+
+  const descriptionInputRef = useRef<HTMLInputElement>(null);
+  const [descriptionRect, setDescriptionRect] = useState<{
+    top: number;
+    left: number;
+    width: number;
+  } | null>(null);
+
+  // The dropdown is portaled to <body> and fixed-positioned from this rect, so it isn't
+  // clipped by the modal body's `overflow-y: auto` when the field sits near the bottom.
+  const updateDescriptionRect = useCallback(() => {
+    const el = descriptionInputRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setDescriptionRect({ top: r.bottom + 2, left: r.left, width: r.width });
+  }, []);
+
+  useEffect(() => {
+    if (!descriptionOpen) return;
+    let cancelled = false;
+    api.listDescriptions(debouncedDescription).then((results) => {
+      if (!cancelled) {
+        setDescriptionSuggestions(
+          results.filter((d) => d.toLowerCase() !== debouncedDescription.toLowerCase()),
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [descriptionOpen, debouncedDescription]);
+
+  useEffect(() => {
+    if (!descriptionOpen) return;
+    updateDescriptionRect();
+    window.addEventListener("scroll", updateDescriptionRect, true);
+    window.addEventListener("resize", updateDescriptionRect);
+    return () => {
+      window.removeEventListener("scroll", updateDescriptionRect, true);
+      window.removeEventListener("resize", updateDescriptionRect);
+    };
+  }, [descriptionOpen, updateDescriptionRect]);
 
   const title =
     mode.kind === "debt"
@@ -39,15 +86,20 @@ export function TransactionFormDialog({ mode, onClose, onSaved }: TransactionFor
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const value = Number(amount.replace(",", "."));
-    if (!Number.isFinite(value) || value <= 0) {
+    const value = parseAmountInput(amount);
+    if (value === null) {
+      setError(t("common.amountFormat"));
+      return;
+    }
+    if (value <= 0) {
       setError(t("common.amountPositive"));
       return;
     }
     setBusy(true);
     setError("");
     try {
-      const isoDate = new Date(date + "T00:00:00").toISOString();
+      // Plain local date (no "Z"): converting to UTC shifts it a day back east of Greenwich.
+      const isoDate = date + "T00:00:00";
       if (mode.kind === "edit") {
         await api.updateTransaction(mode.transaction.id, {
           amount: value,
@@ -92,6 +144,10 @@ export function TransactionFormDialog({ mode, onClose, onSaved }: TransactionFor
           <input
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
+            onBlur={() => {
+              const parsed = parseAmountInput(amount);
+              if (parsed !== null) setAmount(toAmountInput(parsed));
+            }}
             inputMode="decimal"
             autoFocus
             required
@@ -101,10 +157,44 @@ export function TransactionFormDialog({ mode, onClose, onSaved }: TransactionFor
           <span>{t("tx.date")}</span>
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
         </label>
-        <label>
+        <label className="combobox">
           <span>{t("tx.description")}</span>
-          <input value={description} onChange={(e) => setDescription(e.target.value)} />
+          <input
+            ref={descriptionInputRef}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            onFocus={() => setDescriptionOpen(true)}
+            onBlur={() => window.setTimeout(() => setDescriptionOpen(false), 150)}
+          />
         </label>
+        {descriptionOpen &&
+          descriptionSuggestions.length > 0 &&
+          descriptionRect &&
+          createPortal(
+            <div
+              className="combobox-list floating"
+              style={{
+                top: descriptionRect.top,
+                left: descriptionRect.left,
+                width: descriptionRect.width,
+              }}
+            >
+              {descriptionSuggestions.map((suggestion) => (
+                <button
+                  type="button"
+                  key={suggestion}
+                  className="customer-item"
+                  onMouseDown={() => {
+                    setDescription(suggestion);
+                    setDescriptionOpen(false);
+                  }}
+                >
+                  <span>{suggestion}</span>
+                </button>
+              ))}
+            </div>,
+            document.body,
+          )}
         {editing && <p className="hint">{t("tx.editHint")}</p>}
         {error && <div className="error">{error}</div>}
       </form>

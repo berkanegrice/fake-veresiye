@@ -100,9 +100,28 @@ sudo systemctl enable --now docker            # start the stack after a reboot
 - **The action log lives in `/var/log/fakeveresiye/` on the host** — deliberately a separate
   bind mount from `./data`, so losing or corrupting the data volume can't take the log that
   would help explain it down too. One file per day (`actions-YYYYMMDD.log`), 30 days kept.
-- Update after a `git pull`: `docker compose up -d --build`.
 
 For LAN HTTPS put Caddy in front; for remote access use Tailscale or a Cloudflare Tunnel.
+
+### Deploying a new version
+
+```bash
+deploy/deploy.sh            # pull the current branch and deploy its latest commit
+deploy/deploy.sh v0.4.0     # deploy a specific tag/branch/commit instead
+```
+
+This fetches, pulls (or checks out the given ref), runs `docker compose build` + `up -d`,
+and waits for the app to respond. Each build is also tagged with its version (from
+`git describe` — a tag like `v0.4.0` if you've tagged the release, otherwise a commit hash),
+so a bad deploy can be undone without rebuilding:
+
+```bash
+docker images fakeveresiye       # see what's available to roll back to
+deploy/rollback.sh v0.3.0        # retag + restart on that version
+```
+
+Tag releases (`git tag v0.4.0 && git push --tags`) to get readable versions here instead of
+raw commit hashes.
 
 ### Backup & restore
 
